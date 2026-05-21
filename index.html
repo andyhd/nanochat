@@ -1,0 +1,389 @@
+<!-- serve with (eg) `python -m http.server 8000` and browse to http://localhost:8000/ -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Nano</title>
+  <style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  background: white;
+  color: black;
+  display: flex;
+  flex-direction: column;
+  font-family: system-ui, sans-serif;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+header {
+  align-items: center;
+  background: white;
+  border-bottom: 1px solid lightgrey;
+  display: flex;
+  justify-content: space-between;
+  padding: 12px 20px;
+  z-index: 10;
+}
+header div {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+}
+header h1 {
+  font-size: 16px;
+  font-weight: bold;
+}
+
+#dot {
+  background: grey;
+  border-radius: 50%;
+  height: 8px;
+  width: 8px;
+}
+#dot.ready { background: green; }
+#dot.error { background: red; }
+#dot.loading { background: orange; animation: pulse 1.2s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+#status {
+  color: grey;
+  font-size: small;
+}
+
+header nav {
+  display: flex;
+  gap: 6px;
+}
+header nav button {
+  align-items: center;
+  background: none;
+  border: 1px solid lightgrey;
+  color: black;
+  display: flex;
+  font-size: 13px;
+  gap: 5px;
+  padding: 6px 8px;
+  transition: background 0.15s;
+}
+header nav button:hover { background: lightgrey; }
+header nav button .icon { width: 16px; height: 16px; }
+
+#chat {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#messages {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 760px;
+  width: 100%;
+  min-height: 100%;
+  margin: auto auto 0;
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.msg .role {
+  font-size: smaller;
+  font-weight: bold;
+  text-transform: uppercase;
+  color: grey;
+  padding-left: 2px;
+}
+.msg .content {
+  padding: 12px 16px;
+  font-size: 14px;
+  line-height: 1.6;
+  word-wrap: break-word;
+}
+.msg.user .content { background: #eef; }
+.msg.ai .content { background: #ffe; }
+.msg .content pre {
+  background: #333;
+  color: #eee;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.msg .content h2,
+.msg .content h3,
+.msg .content h4 {
+  margin: 12px 0 4px;
+  font-size: 14px;
+}
+.msg .content ul,
+.msg .content ol {
+  padding-left: 20px;
+  margin: 6px 0;
+}
+.msg .content li { margin: 3px 0; }
+.msg .content strong { font-weight: bold; }
+.msg .content .partial { opacity: 0.5; }
+
+footer {
+  padding: 12px 20px 20px;
+  background: white;
+  border-top: 1px solid lightgrey;
+}
+footer div {
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+#input {
+  flex: 1;
+  resize: none;
+  border: 1px solid lightgrey;
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.5;
+  min-height: 44px;
+  max-height: 160px;
+  outline: none;
+}
+#input:focus { border-color: #aaa; }
+
+#send {
+  width: 44px;
+  height: 44px;
+  border: none;
+  background: #333;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+#send:disabled { opacity: 0.3; }
+#send .icon { width: 18px; height: 18px; }
+
+#context {
+  font-size: small;
+  color: grey;
+  text-align: center;
+  padding: 4px;
+}
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="loading" id="dot"></div>
+      <h1>Nano</h1>
+      <span id="status">Click "New" to load model...</span>
+    </div>
+    <nav>
+      <button id="clear" title="New chat"><span class="icon">&#x2b;</span> New</button>
+    </nav>
+  </header>
+  <section id="chat">
+    <ol id="messages"></ol>
+  </section>
+  <div id="context"></div>
+  <template id="message">
+    <li class="msg">
+      <div class="role"></div>
+      <div class="content"></div>
+    </li>
+  </template>
+  <footer>
+    <div>
+      <textarea id="input" placeholder="Send a message..." rows="1" disabled></textarea>
+      <button id="send" disabled><span class="icon">&#x27a4;</span></button>
+    </div>
+  </footer>
+  <script>
+const el = {};
+for (const id of ["chat", "clear", "context", "dot", "input", "message", "messages", "send", "status"]) {
+  el[id] = document.getElementById(id);
+}
+let session = null;
+let generating = false;
+const system_prompt = "You are a helpful assistant. Be concise.";
+
+function esc(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+}
+
+function markdown(s) {
+  const codeBlocks = [];
+
+  function addCodeBlock(_, delim, lang, code) {
+    let html = '<code>' + esc(code) + '</code>';
+    if (delim === '```') html = '<pre>' + html + '</pre>';
+    codeBlocks.push(html);
+    return '\x00CODE' + (codeBlocks.length - 1) + '\x00';
+  }
+
+  s = s
+    .replace(/(```)(\w*)\n([\s\S]*?)```/g, addCodeBlock)
+    // .replace(/(`)([^`]+)`/g, addCodeBlock)
+    ;
+  return esc(s)
+    .replace(/([*_]{2})(.+?)\1/g, '<strong>$2</strong>')
+    .replace(/([*_])(.+?)\1/g, '<em>$2</em>')
+    .replace(/^### (.+)$/gm, '<h4>$1</h4>')
+    .replace(/^## (.+)$/gm, '<h3>$1</h3>')
+    .replace(/^# (.+)$/gm, '<h2>$1</h2>')
+    .replace(/^- (.+)$/gm, '<li class="ul">$1</li>')
+    .replace(/^\d+\. (.+)$/gm, '<li class="ol">$1</li>')
+    .replace(/((?:<li class="ul">.*<\/li>\n?)+)/g, '<ul>$1</ul>')
+    .replace(/((?:<li class="ol">.*<\/li>\n?)+)/g, '<ol>$1</ol>')
+    .replace(/<li class="[ou]l">/g, '<li>')
+    .replace(/\n{2,}/g, '<br><br>')
+    .replace(/\x00CODE(\d+)\x00/g, (_, i) => codeBlocks[i]);
+}
+
+function addMessage(role, content, isHtml) {
+  const msg = document.importNode(el.message.content, true).firstElementChild;
+  msg.classList.add(role);
+  let div = msg.querySelectorAll("div");
+  div[0].textContent = role === 'user' ? 'You' : 'Nano';
+  div[1].textContent = isHtml ? content : esc(content);
+  el.messages.appendChild(msg);
+  scrollToBottom();
+  return msg;
+}
+
+function scrollToBottom() {
+  const last = el.messages.lastElementChild;
+  if (last) last.scrollIntoView({ block: "end" });
+}
+
+function updateContext() {
+  el.context.textContent = session ? `${session.contextUsage} / ${session.contextWindow} tokens` : '';
+}
+
+function setStatus(state, text) {
+  el.dot.className = state;
+  el.status.textContent = text;
+}
+
+async function createSession() {
+  setStatus("loading", "Downloading model...");
+  el.input.disabled = true;
+  el.send.disabled = true;
+
+  try {
+    session = await LanguageModel.create({
+      initialPrompts: [
+        { role: "system", content: system_prompt }
+      ],
+      monitor(m) {
+        m.addEventListener("downloadprogress", e => {
+          console.log("progress: ", e.loaded);
+          setStatus("loading", `Downloading model... ${Math.round(e.loaded * 100)}%`);
+        });
+      }
+    });
+
+    setStatus("ready", "Ready");
+    el.input.disabled = false;
+    el.send.disabled = false;
+    el.input.focus();
+    updateContext();
+  } catch (e) {
+    setStatus("error", e.message);
+  }
+}
+
+async function send() {
+  const text = el.input.value.trim();
+  if (!text || generating || !session) return;
+
+  generating = true;
+  el.send.disabled = true;
+  el.input.value = "";
+  autoResize();
+
+  addMessage("user", text);
+
+  const response = addMessage("ai", "", true).querySelector(".msg .content");
+
+  try {
+    let result = "";
+    const fence = '```';
+    const stream = session.promptStreaming(text);
+    for await (const chunk of stream) {
+      result += chunk;
+      const fenceCount = (result.match(new RegExp(fence, 'g')) || []).length;
+      const inFence = fenceCount % 2 === 1;
+
+      if (inFence) {
+        const lastFence = result.lastIndexOf(fence);
+        const before = result.slice(0, lastFence);
+        const lang = result.slice(lastFence + 3).match(/^(\w*)\n/);
+        const code = lang ? result.slice(lastFence + 3 + lang[0].length) : result.slice(lastFence + 3);
+        response.innerHTML = markdown(before) + '<pre><code>' + esc(code) + '</code></pre>';
+      } else {
+        const lines = result.split('\n');
+        const complete = lines.slice(0, -1).join('\n');
+        const partial = lines[lines.length - 1];
+        response.innerHTML = markdown(complete) + '<span class="partial">' + esc(partial) + '</span>';
+      }
+    }
+
+    response.innerHTML = markdown(result);
+    updateContext();
+  } catch (e) {
+    response.innerHTML = '<em>Error: ' + esc(e.message) + '</em>';
+  }
+
+  generating = false;
+  el.send.disabled = false;
+  el.input.focus();
+}
+
+function autoResize() {
+  el.input.style.height = 'auto';
+  el.input.style.height = Math.min(el.input.scrollHeight, 160) + 'px';
+}
+
+el.input.addEventListener('input', autoResize);
+el.input.addEventListener('keydown', e => {
+  if (e.key == "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    send();
+  }
+});
+
+el.send.addEventListener('click', send);
+
+el.clear.addEventListener('click', async () => {
+  if (session) session.destroy();
+  session = null;
+  messages.innerHTML = '';
+  await createSession();
+});
+
+async function init() {
+  const avail = await LanguageModel.availability();
+  if (avail === "unavailable") {
+    setStatus("error", "Model not available");
+  } else if (avail === "available") {
+    await createSession();
+  } else {
+    setStatus("waiting", 'Click "New" to download model');
+  }
+}
+
+init();
+  </script>
+</body>
+</html>
