@@ -233,8 +233,7 @@ function markdown(s) {
 
   s = s
     .replace(/(```)(\w*)\n([\s\S]*?)```/g, addCodeBlock)
-    // .replace(/(`)([^`]+)`/g, addCodeBlock)
-    ;
+    .replace(/(`)()([^`]+)`/g, addCodeBlock);
   return esc(s)
     .replace(/([*_]{2})(.+?)\1/g, '<strong>$2</strong>')
     .replace(/([*_])(.+?)\1/g, '<em>$2</em>')
